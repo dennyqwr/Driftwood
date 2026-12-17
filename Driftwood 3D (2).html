@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Driftwood 3D</title>
+<meta name="claude:search" content="Driftwood is a 3D third-person ocean survival arcade game played with the keyboard. You collect floating debris, build a raft base, fight sharks and sea creatures, and survive storms and tsunamis in an endless mode or a rescue-beacon mission mode. It looks like a colorful low-poly 3D ocean game, similar to Raft.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+:root{--card:rgba(240,250,255,.93);--fg:#06243f;--acc:#d9480f;--btn:#fff;--bd:#2f7fb5;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--card:rgba(6,24,46,.92);--fg:#eaf6ff;--acc:#ffb347;--btn:#0f3a63}}
+:root[data-theme="dark"]{--card:rgba(6,24,46,.92);--fg:#eaf6ff;--acc:#ffb347;--btn:#0f3a63}
+html,body{height:100%;margin:0;background:#0a4f86;font-family:system-ui,sans-serif}
+#wrap{position:relative;width:100%;height:100%;overflow:hidden}
+canvas{display:block}
+#c{position:absolute;inset:0;pointer-events:none}
+#ui{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.card{background:var(--card);color:var(--fg);border:2px solid var(--bd);border-radius:14px;padding:18px 24px;max-width:560px;width:calc(100% - 32px);text-align:center;max-height:92%;overflow:auto}
+h1{letter-spacing:4px;margin:0 0 6px;font-size:40px;color:var(--acc)}
+button{font:700 15px system-ui,sans-serif;margin:4px;padding:9px 16px;border-radius:10px;border:2px solid var(--bd);background:var(--btn);color:var(--fg);cursor:pointer}
+button:hover{background:var(--acc);color:#111}
+ol{text-align:left;display:inline-block;margin:4px 0;padding-left:28px;font-size:14px}
+.hint{font-size:13px;opacity:.85}
+#mute{position:absolute;top:8px;right:8px;z-index:3;padding:4px 10px}
+</style></head><body>
+<div id="wrap"><canvas id="c"></canvas><button id="mute" data-a="mute">🔊</button><div id="ui"></div></div>
+<script>
+/* ============ SETUP & CONSTANTS ============ */
+const $=s=>document.querySelector(s),cv=$('#c'),g=cv.getContext('2d');
+let W,H;function rs(){W=cv.width=$('#wrap').clientWidth;H=cv.height=$('#wrap').clientHeight}addEventListener('resize',rs);rs();
+const TS=44,MATS=['wood','plastic','rope','metal'];
+const DIFF=[['ROOKIE',3,.7,1,90],['EASY',4,.85,.8,70],['MEDIUM',6,1,.6,55],['HARD',8,1.15,.4,42],['EXPERIENCED SAILOR',10,1.3,.25,32],['EXTREMELY DANGEROUS',13,1.5,.12,22]]
+ .map((d,i)=>({n:d[0],i,cap:d[1],sp:d[2],med:d[3],iv:d[4]}));
+const COST={tile:{wood:3,rope:1},fish:{wood:2,rope:1},water:{plastic:2,metal:1},crate:{wood:3,metal:2},beacon:{wood:6,plastic:4,rope:3,metal:4}};
+const BN=['tile','fish','water','crate','beacon'],BL=['Raft tile','Fishing spot','Water collector','Storage crate','Rescue beacon'];
+const E={fish:{hp:2,sp:120,r:11,sc:10},jelly:{hp:3,sp:70,r:12,sc:15},crab:{hp:3,sp:95,r:12,sc:15},shark:{hp:8,sp:340,r:30,sc:50,big:1},giant:{hp:14,sp:300,r:40,sc:100,big:1}};
+const STORY=[[45,'The water is strangely warm here…'],[120,'A faint signal pulses somewhere below the waves.'],[240,'A drowned tower rises in the haze. Someone built it to be found.'],[420,'Lights blink beneath the surface. You are not the only survivor.']];
+const key=(x,y)=>x+','+y,fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+let S='menu',mode='endless',D=DIFF[2],P,raft,items,en,pt,dis,msgs,t,score,sel,paused,tI,tE,nextD,cam,storyI,danger,at=0,flash=0,board=[],best=0,keys={};
+
+/* ============ AUDIO (Web Audio API) ============ */
+let AC,master,droneG,muted=false;
+function initAudio(){
+ if(AC){AC.resume();return}
+ AC=new(window.AudioContext||window.webkitAudioContext)();master=AC.createGain();master.gain.value=muted?0:.6;master.connect(AC.destination);
+ const b=AC.createBuffer(1,AC.sampleRate*2,AC.sampleRate),d=b.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const s=AC.createBufferSource();s.buffer=b;s.loop=true;const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=500;
+ const wg=AC.createGain();wg.gain.value=.12;const l=AC.createOscillator(),lg=AC.createGain();l.frequency.value=.1;lg.gain.value=.08;l.connect(lg);lg.connect(wg.gain);l.start();
+ s.connect(f);f.connect(wg);wg.connect(master);s.start(); // gentle wave ambience
+ droneG=AC.createGain();droneG.gain.value=0;const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.value=400;
+ [55,55.7,82.4].forEach(fr=>{const o=AC.createOscillator();o.type='sawtooth';o.frequency.value=fr;o.connect(lp);o.start()});
+ lp.connect(droneG);droneG.connect(master); // tense drone
+ setInterval(()=>{if(danger>.3){const n=[110,130.8,164.8,155.6,123.5,110,98];tone(n[Math.random()*n.length|0],'triangle',.35,.12*danger)}},380);
+}
+function tone(f,ty,du,v,sl){if(!AC)return;const o=AC.createOscillator(),gn=AC.createGain(),n=AC.currentTime;o.type=ty;o.frequency.setValueAtTime(f,n);if(sl)o.frequency.exponentialRampToValueAtTime(sl,n+du);gn.gain.setValueAtTime(v,n);gn.gain.exponentialRampToValueAtTime(.001,n+du);o.connect(gn);gn.connect(master);o.start();o.stop(n+du)}
+const sfx={pick:()=>tone(520,'square',.12,.12,900),build:()=>{tone(220,'square',.15,.15);setTimeout(()=>tone(330,'square',.2,.15),100)},eat:()=>tone(300,'sine',.2,.25,150),atk:()=>tone(400,'sawtooth',.1,.1,150),hit:()=>tone(120,'sawtooth',.25,.25,40)};
+function toggleMute(){muted=!muted;if(master)master.gain.value=muted?0:.6;$('#mute').textContent=muted?'🔇':'🔊'}
+
+/* ============ GAME STATE ============ */
+function reset(){
+ raft=new Map();for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)raft.set(key(x,y),{x,y,s:null,cd:0});
+ P={x:0,y:0,pv:{x:0,y:0},hp:100,hun:100,fx:0,fy:1,atk:0,sw:0,iv:0,shake:0,inv:{wood:2,plastic:0,rope:1,metal:0,food:2,med:0}};
+ items=[];en=[];pt=[];dis=null;HPN=null;msgs=[];t=0;score=0;sel=0;paused=false;tI=0;tE=3;nextD=D.iv;cam={x:0,y:0};storyI=0;danger=0;
+}
+const tileAt=(x,y)=>raft.get(key(Math.round(x/TS),Math.round(y/TS)));
+const cnt=s=>[...raft.values()].filter(t=>t.s===s).length;
+function msg(s,d=4){msgs.push({s,t:d,d})}
+function hurt(a,q){if(!q){if(P.iv>0)return;P.iv=.6;P.shake=.3;sfx.hit()}P.hp-=a;if(P.hp<=0&&S==='play')end('over')}
+function splash(x,y,c,n){for(let i=0;i<n;i++)pt.push({x,y,vx:(Math.random()-.5)*160,vy:(Math.random()-.5)*160,l:.6,c})}
+
+/* ============ SPAWNING ============ */
+function pickItem(){const w=[['wood',28],['plastic',20],['rope',16],['metal',16],['crate',10],['can',6*(1.1-D.i*.15)],['med',2.5*D.med]];let r=Math.random()*w.reduce((a,b)=>a+b[1],0);for(const x of w){if((r-=x[1])<0)return x[0]}return 'wood'}
+function spawnEn(){
+ const a=Math.random()*6.28,x=P.x+Math.cos(a)*650,y=P.y+Math.sin(a)*650,r=Math.random();
+ const sharks=en.filter(e=>e.k==='shark').length;let k;
+ if(r<.16+D.i*.04&&sharks<1+(D.i>>1))k='shark';else if(D.i>=3&&r>.93&&!en.some(e=>e.k==='giant'))k='giant';else k=['fish','jelly','crab'][Math.random()*3|0];
+ en.push({k,x,y,hp:E[k].hp,mh:E[k].hp,a:0,cd:1,kx:0,ky:0,st:'orbit',tm:2+Math.random()*3,ang:Math.atan2(y,x),dx:0,dy:0});
+}
+function kill(e){score+=E[e.k].sc;splash(e.x,e.y,'#fff',14);if(Math.random()<(E[e.k].big?1:.4)*(1-D.i*.08))items.push({k:'can',x:e.x,y:e.y,vx:0,vy:0,ph:0,rot:0});msg(e.k[0].toUpperCase()+e.k.slice(1)+' defeated! +'+E[e.k].sc,2)}
+
+/* ============ PLAYER ACTIONS ============ */
+function attack(){P.atk=.35;P.sw=.15;sfx.atk();
+ for(const e of en){const dx=e.x-P.x,dy=e.y-P.y,d=Math.hypot(dx,dy)||1;
+  if(d<75+E[e.k].r&&(dx*P.fx+dy*P.fy)/d>-.2){e.hp--;e.kx=dx/d*320;e.ky=dy/d*320;splash(e.x,e.y,'#fff',6);
+   if(e.hp<=0)kill(e);else if(E[e.k].big&&e.st==='dash'){e.st='orbit';e.tm=3;e.ang=Math.atan2(e.y,e.x)}}}}
+function pickup(){
+ let b=null,bd=55;for(const i of items){const d=Math.hypot(i.x-P.x,i.y-P.y);if(d<bd){bd=d;b=i}}
+ if(b){items.splice(items.indexOf(b),1);
+  if(b.k==='crate'){for(let n=0;n<2;n++)P.inv[MATS[Math.random()*4|0]]++;msg('Crate opened: 2 materials!',2)}
+  else if(b.k==='can')P.inv.food++;else if(b.k==='med'){P.inv.med++;msg('Medkit found!',2)}else P.inv[b.k]++;
+  score+=5;sfx.pick();return}
+ const tl=tileAt(P.x,P.y);
+ if(tl&&tl.s==='fish'){if(tl.cd<=0){tl.cd=6*(1+D.i*.25);if(Math.random()<.85){P.inv.food++;score+=5;msg('You caught a fish!',2);sfx.pick()}else msg('Nothing bit…',2)}else msg('The fish need a moment…',1.5)}
+}
+function use(){
+ const med=()=>{P.inv.med--;P.hp=Math.min(100,P.hp+40);sfx.eat();msg('Medkit used: +40 HP',2)};
+ if(P.inv.med>0&&P.hp<=75)med();
+ else if(P.inv.food>0&&P.hun<95){P.inv.food--;P.hun=Math.min(100,P.hun+35);sfx.eat();msg('Yum! Hunger restored.',2)}
+ else if(P.inv.med>0&&P.hp<100)med();else msg('Nothing to use right now.',1.5);
+}
+function build(){
+ const k=BN[sel];if(k==='beacon'&&mode!=='mission'){msg('The beacon is for Mission mode only.');return}
+ const c=COST[k];for(const m in c)if(P.inv[m]<c[m]){msg('Not enough materials!');return}
+ let ok=false;
+ if(k==='tile'){const tx=Math.round(P.x/TS),ty=Math.round(P.y/TS),h=Math.abs(P.fx)>Math.abs(P.fy),X=tx+(h?Math.sign(P.fx):0),Y=ty+(h?0:Math.sign(P.fy));
+  if(!raft.has(key(X,Y))&&[[1,0],[-1,0],[0,1],[0,-1]].some(d=>raft.has(key(X+d[0],Y+d[1])))){raft.set(key(X,Y),{x:X,y:Y,s:null,cd:0});ok=true}}
+ else{const tl=tileAt(P.x,P.y);if(tl&&!tl.s){tl.s=k;ok=true}}
+ if(!ok){msg(k==='tile'?'Face open water next to the raft.':'Stand on an empty raft tile.');return}
+ for(const m in c)P.inv[m]-=c[m];score+=20;sfx.build();msg(BL[sel]+' built!',2);
+ if(k==='beacon')end('win');
+}
+
+/* ============ UPDATE ============ */
+function curVec(){if(dis&&dis.k==='storm'){const s=Math.sin(Math.PI*dis.t/dis.dur)*70;return{x:Math.cos(dis.ang)*s,y:Math.sin(dis.ang)*s}}return{x:0,y:0}}
+function endDis(){dis=null;nextD=D.iv*(.7+Math.random()*.6)}
+function upd(dt){
+ at+=dt;t+=dt;score+=dt*2;
+ const cur=curVec();let ix=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0),iy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+ if(camMode===3){yaw+=ix*2.2*dt;const fw=-iy;ix=Math.cos(yaw)*fw;iy=Math.sin(yaw)*fw;P.fx=Math.cos(yaw);P.fy=Math.sin(yaw)}
+ const m=Math.hypot(ix,iy)||1;
+ const onR=!!tileAt(P.x,P.y),sp=onR?170:95,cm=onR?.3:1;
+ if((ix||iy)&&camMode!==3){P.fx=ix/m;P.fy=iy/m}
+ P.x+=(ix/m*sp+P.pv.x+cur.x*cm)*dt;P.y+=(iy/m*sp+P.pv.y+cur.y*cm)*dt;
+ const dm=1-Math.min(1,3*dt);P.pv.x*=dm;P.pv.y*=dm;
+ P.atk-=dt;P.sw-=dt;P.iv-=dt;P.shake-=dt;
+ if(keys[' ']&&P.atk<=0)attack();
+ // hunger & water
+ P.hun-=dt*.45*(.8+D.i*.1);P.hun=Math.min(100,P.hun+dt*.2*cnt('water'));
+ if(P.hun<=0){P.hun=0;hurt(dt,true)}
+ if(!onR)hurt(2*dt,true);
+ for(const tl of raft.values())if(tl.cd>0)tl.cd-=dt;
+ // debris
+ tI-=dt;if(tI<=0&&items.length<45){tI=1.1;const a=Math.random()*6.28,r=350+Math.random()*450;items.push({k:pickItem(),x:P.x+Math.cos(a)*r,y:P.y+Math.sin(a)*r,vx:(Math.random()-.5)*12,vy:(Math.random()-.5)*12,ph:Math.random()*6,rot:Math.random()*6})}
+ for(const i of items){i.x+=(i.vx+cur.x)*dt;i.y+=(i.vy+cur.y)*dt}
+ items=items.filter(i=>Math.hypot(i.x-P.x,i.y-P.y)<1300);hpUpd(dt);
+ // enemies
+ tE-=dt;if(tE<=0&&en.length<D.cap){tE=Math.max(2,8-D.cap*.5)*(dis?.6:1)*(.7+Math.random()*.6);spawnEn()}
+ for(const e of en){
+  const d=E[e.k],dx=P.x-e.x,dy=P.y-e.y,dist=Math.hypot(dx,dy)||1;e.cd-=dt;
+  e.x+=e.kx*dt;e.y+=e.ky*dt;const k=1-Math.min(1,5*dt);e.kx*=k;e.ky*=k;
+  if(!d.big){e.x+=dx/dist*d.sp*D.sp*dt;e.y+=dy/dist*d.sp*D.sp*dt;e.a=Math.atan2(dy,dx);if(dist<26&&e.cd<=0){e.cd=1;hurt(5)}}
+  else{
+   e.tm-=dt;
+   if(e.st==='orbit'){e.ang+=dt*.7;const tx=Math.cos(e.ang)*240,ty=Math.sin(e.ang)*240;e.a=e.ang+1.57;e.x+=(tx-e.x)*Math.min(1,dt*2.5);e.y+=(ty-e.y)*Math.min(1,dt*2.5);if(e.tm<=0){e.st='warn';e.tm=1.1}}
+   else if(e.st==='warn'){e.a=Math.atan2(dy,dx);if(e.tm<=0){e.st='dash';e.tm=1.3;e.dx=dx/dist;e.dy=dy/dist}}
+   else{e.x+=e.dx*d.sp*D.sp*dt;e.y+=e.dy*d.sp*D.sp*dt;e.a=Math.atan2(e.dy,e.dx);
+    if(dist<d.r+14&&e.cd<=0){hurt(10);e.cd=1.2;e.tm=0}
+    if(e.tm<=0){e.st='orbit';e.tm=3+Math.random()*3;e.ang=Math.atan2(e.y,e.x)}}
+  }
+ }
+ en=en.filter(e=>e.hp>0);
+ // disasters
+ nextD-=dt;
+ if(!dis&&nextD<=0){
+  if(Math.random()<.5){dis={k:'storm',t:0,dur:20+Math.random()*10,ang:Math.random()*6.28};msg('A storm is rolling in! Rough waves ahead.',5)}
+  else{const a=Math.random()*6.28;dis={k:'tsu',t:0,warn:4.5,dx:Math.cos(a),dy:Math.sin(a),f:-1600,hp:0,hr:0};msg('TSUNAMI WARNING! Brace yourself!',5)}}
+ if(dis){dis.t+=dt;
+  if(dis.k==='storm'){if(dis.t>dis.dur)endDis();if(Math.random()<dt*.3)flash=.6}
+  else if(dis.t>dis.warn){dis.f+=620*dt;
+   if(!dis.hp&&dis.f>=P.x*dis.dx+P.y*dis.dy){dis.hp=1;P.iv=0;hurt(Math.max(4,10-cnt('crate')*2));P.pv.x+=dis.dx*700;P.pv.y+=dis.dy*700}
+   if(!dis.hr&&dis.f>=0){dis.hr=1;tsuRaft()}
+   if(dis.f>1700)endDis()}}
+ if(storyI<STORY.length&&t>STORY[storyI][0]){msg(STORY[storyI][1],6);storyI++}
+ // danger level drives the tense music
+ let tg=dis?(dis.k==='storm'?.7:1):0;
+ for(const e of en){if(E[e.k].big&&e.st!=='orbit')tg=1;else if(Math.hypot(e.x-P.x,e.y-P.y)<200)tg=Math.max(tg,.6)}
+ danger+=(tg-danger)*Math.min(1,dt*1.5);if(AC)droneG.gain.setTargetAtTime(danger*.09,AC.currentTime,.4);
+ for(const p of pt){p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt}pt=pt.filter(p=>p.l>0);
+ for(const q of msgs)q.t-=dt;msgs=msgs.filter(q=>q.t>0);
+ cam.x+=(P.x-cam.x)*Math.min(1,dt*5);cam.y+=(P.y-cam.y)*Math.min(1,dt*5);
+}
+function tsuRaft(){
+ if(raft.size<=5||Math.random()<cnt('crate')*.2){msg('The raft held firm!',3);return}
+ const edge=[...raft.values()].filter(q=>(q.x||q.y)&&[[1,0],[-1,0],[0,1],[0,-1]].some(d=>!raft.has(key(q.x+d[0],q.y+d[1]))));
+ if(edge.length){const q=edge[Math.random()*edge.length|0];raft.delete(key(q.x,q.y));msg('The wave tore a piece off your raft!',4)}
+}
+
+/* ============ RENDERING ============ */
+function bar(x,y,w,v,c,l){g.fillStyle='rgba(0,0,0,.5)';g.fillRect(x,y,w,16);g.fillStyle=c;g.fillRect(x,y,w*Math.max(0,v)/100,16);g.strokeStyle='#fff';g.lineWidth=1;g.strokeRect(x,y,w,16);g.fillStyle='#fff';g.font='bold 11px system-ui';g.textAlign='left';g.fillText(l+' '+Math.ceil(v),x+5,y+12)}
+function drawHUD(){
+ bar(10,10,180,P.hp,'#e53935','HP');bar(10,30,180,P.hun,'#fb8c00','HUNGER');
+ g.font='bold 13px system-ui';g.textAlign='left';g.fillStyle='#fff';
+ const i=P.inv;g.fillText(`Wood ${i.wood}  Plastic ${i.plastic}  Rope ${i.rope}  Metal ${i.metal}  |  Food ${i.food}  Medkits ${i.med}`,10,64);
+ g.textAlign='right';g.font='bold 18px system-ui';g.fillText('Score '+Math.floor(score),W-60,26);g.font='13px system-ui';g.fillText(D.n+' · '+(mode==='mission'?'Mission':'Endless')+' · '+fmt(t),W-60,46);
+ if(mode==='mission'){let h=0,n=0;for(const m in COST.beacon){h+=Math.min(P.inv[m],COST.beacon[m]);n+=COST.beacon[m]}g.textAlign='center';g.fillStyle='#fff';g.font='bold 12px system-ui';g.fillText('Rescue beacon resources',W/2,18);bar(W/2-100,24,200,h/n*100,'#43a047','')}
+ const nb=mode==='mission'?5:4,bw=Math.min(130,(W-20)/nb);
+ for(let b=0;b<nb;b++){const x=W/2-bw*nb/2+b*bw,y=H-62-0;g.fillStyle=b===sel?'rgba(255,179,71,.9)':'rgba(0,0,0,.5)';g.fillRect(x+2,y,bw-4,52);g.fillStyle=b===sel?'#111':'#fff';g.textAlign='center';g.font='bold 11px system-ui';g.fillText((b+1)+' '+BL[b],x+bw/2,y+16);g.font='10px system-ui';g.fillText(Object.entries(COST[BN[b]]).map(c=>c[1]+' '+c[0]).join(', '),x+bw/2,y+32)}
+ g.fillStyle='#fff';g.font='11px system-ui';g.textAlign='center';g.fillText('R build · E pick up/fish · F harpoon · C camera ('+CMN[camMode]+') · Q eat/medkit · SPACE fight · P pause',W/2,H-6);
+ msgs.slice(-3).forEach((q,k)=>{g.globalAlpha=Math.min(1,q.t);g.font='bold 16px system-ui';g.fillStyle='#fff';g.strokeStyle='rgba(0,0,0,.6)';g.lineWidth=4;g.textAlign='center';g.strokeText(q.s,W/2,100+k*24);g.fillText(q.s,W/2,100+k*24);g.globalAlpha=1});
+}
+/* ============ 3D RENDERING (three.js) ============ */
+const R=new THREE.WebGLRenderer({antialias:true}),R3=new THREE.Scene(),CAM=new THREE.PerspectiveCamera(50,1,1,5000);
+R.domElement.style.cssText='position:absolute;inset:0';$('#wrap').insertBefore(R.domElement,cv);R.setPixelRatio(Math.min(devicePixelRatio,2));
+function rs3(){R.setSize(W,H);CAM.aspect=W/H;CAM.updateProjectionMatrix()}addEventListener('resize',rs3);rs3();
+const hemi=new THREE.HemisphereLight(0xcfeaff,0x1a4a6a,.8),sun=new THREE.DirectionalLight(0xffffff,.9);sun.position.set(300,600,200);R3.add(hemi,sun);
+R3.fog=new THREE.Fog(0x7ec8e3,900,2600);R3.background=new THREE.Color(0x7ec8e3);
+const OG=new THREE.PlaneGeometry(2400,2400,64,64);OG.rotateX(-Math.PI/2);
+const ocean=new THREE.Mesh(OG,new THREE.MeshPhongMaterial({color:0x0b6fa8,flatShading:true,shininess:60,specular:0x66aacc}));R3.add(ocean);
+const wv=(x,z,s)=>(Math.sin(x*.025+at*1.4)+Math.sin(z*.03+at*1.1)+Math.sin((x+z)*.015+at*.7))*(1.2+s*2.5);
+const BX=new THREE.BoxGeometry(1,1,1),CY=new THREE.CylinderGeometry(1,1,1,12),SP=new THREE.SphereGeometry(1,12,8),CO=new THREE.ConeGeometry(1,1,8),TO=new THREE.TorusGeometry(1,.25,6,16),TR=new THREE.TorusGeometry(1,.06,6,28),HS=new THREE.SphereGeometry(1,12,6,0,Math.PI*2,0,Math.PI/2);
+const mk=(geo,c,x,y,z,s)=>{const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color:c}));m.position.set(x,y,z);if(s)m.scale.set(s[0],s[1],s[2]);return m};
+const cat={tiles:new Set(),items:new Set(),en:new Set()};
+function sync(n,list,make,up){const st=cat[n],seen=new Set();for(const o of list){if(!o.m){o.m=make(o);R3.add(o.m);st.add(o.m)}seen.add(o.m);up(o,o.m)}for(const m of st)if(!seen.has(m)){R3.remove(m);st.delete(m)}}
+function mkItem(i){const G=new THREE.Group(),k=i.k;
+ if(k==='wood')G.add(mk(BX,0xa0703c,0,0,0,[28,4,8]));
+ else if(k==='plastic')G.add(mk(CY,0xb3e5fc,0,6,0,[4,12,4]),mk(CY,0x0288d1,0,13,0,[3,3,3]));
+ else if(k==='rope'){const t=mk(TO,0xd7b98a,0,2,0,[9,9,9]);t.rotation.x=Math.PI/2;G.add(t)}
+ else if(k==='metal')G.add(mk(CY,0x78909c,0,7,0,[8,14,8]));
+ else if(k==='crate')G.add(mk(BX,0xc28e4b,0,7,0,[16,14,16]));
+ else if(k==='can')G.add(mk(CY,0xff8f00,0,4,0,[6,8,6]));
+ else G.add(mk(BX,0xffffff,0,6,0,[16,12,16]),mk(BX,0xe53935,0,6,0,[4,13,13]),mk(BX,0xe53935,0,6,0,[13,13,4]));
+ return G}
+function mkEn(e){const G=new THREE.Group(),b=new THREE.Group(),k=e.k;G.add(b);G.b=b;
+ if(k==='fish'){const t=mk(CO,0xff7043,-14,4,0,[6,8,6]);t.rotation.z=Math.PI/2;b.add(mk(SP,0xff7043,0,4,0,[11,6,6]),t)}
+ else if(k==='jelly'){b.add(mk(HS,0xce93d8,0,6,0,[12,10,12]));for(let i=-1;i<=1;i++)b.add(mk(CY,0xba68c8,i*5,2,0,[.8,8,.8]))}
+ else if(k==='crab')b.add(mk(SP,0xe53935,0,5,0,[11,5,9]),mk(SP,0xe53935,11,5,-9,[4,4,4]),mk(SP,0xe53935,11,5,9,[4,4,4]));
+ else if(k==='shark'){const t=mk(CO,0x78909c,-38,2,0,[8,18,2]);t.rotation.z=Math.PI/2;b.add(mk(SP,0x78909c,0,2,0,[34,9,11]),t);G.add(mk(CO,0x37474f,0,12,0,[5,12,3]))}
+ else{b.add(mk(SP,0x00695c,0,10,0,[42,22,30]),mk(SP,0xffffff,24,16,-10,[5,5,5]),mk(SP,0xffffff,24,16,10,[5,5,5]));for(let i=-2;i<=2;i++){const t=mk(CY,0x004d40,-40,6,i*9,[3,36,3]);t.rotation.z=Math.PI/2;b.add(t)}}
+ const r=mk(TR,0xff3030,0,3,0,[36,36,36]);r.rotation.x=Math.PI/2;r.visible=false;G.add(r);G.ring=r;return G}
+function mkTile(){const G=new THREE.Group();G.add(mk(BX,0xa97b44,0,0,0,[TS-2,6,TS-2]),mk(BX,0x7a5528,0,3.2,-8,[TS-2,.6,2]),mk(BX,0x7a5528,0,3.2,8,[TS-2,.6,2]));return G}
+function mkStruct(s){const G=new THREE.Group();
+ if(s==='fish')G.add(mk(CY,0x29b6f6,0,.3,0,[9,.6,9]),mk(CY,0x3e2723,-8,11,8,[1,22,1]));
+ else if(s==='water')G.add(mk(CY,0x90caf9,0,7,0,[11,14,11]),mk(CY,0x1976d2,0,14.5,0,[8,1,8]));
+ else if(s==='crate')G.add(mk(BX,0x8d5a2b,0,9,0,[26,18,26]));
+ else{G.add(mk(BX,0xb0bec5,0,17,0,[8,34,8]));G.red=mk(SP,0xff3030,0,37,0,[5,5,5]);G.add(G.red)}
+ return G}
+const PL=new THREE.Group();PL.add(mk(CY,0xff9800,0,8,0,[7,14,7]),mk(SP,0xffcc99,0,18,0,[5.5,5.5,5.5]),mk(BX,0xffffff,7,10,0,[8,3,3]));R3.add(PL);
+const SW=mk(TR,0xffffff,0,8,0,[60,60,60]),RP=mk(TR,0xffffff,0,1,0,[16,16,16]),HL=mk(TR,0xffffff,0,3,0,[18,18,18]),GH=mk(BX,0xffffff,0,0,0,[TS-2,6,TS-2]);
+[SW,RP,HL].forEach(m=>{m.rotation.x=Math.PI/2;m.visible=false;R3.add(m)});GH.material.transparent=true;GH.material.opacity=.35;R3.add(GH);
+const TW=mk(BX,0xe6f6ff,0,40,0,[70,110,3200]);TW.material.transparent=true;TW.material.opacity=.82;TW.visible=false;R3.add(TW);
+const PA=new Float32Array(600),PG=new THREE.BufferGeometry();PG.setAttribute('position',new THREE.BufferAttribute(PA,3));
+const PP=new THREE.Points(PG,new THREE.PointsMaterial({color:0xffffff,size:5,sizeAttenuation:false}));PP.frustumCulled=false;R3.add(PP);
+const C0=new THREE.Color(0x7ec8e3),C1=new THREE.Color(0x1a2433),C2=new THREE.Color(0xff9a4a),CC=new THREE.Color(),O0=new THREE.Color(0x0b6fa8),O1=new THREE.Color(0x06263f),pv=new THREE.Vector3();
+const scr=(x,y,z)=>{pv.set(x,y,z).project(CAM);return[(pv.x+1)/2*W,(1-pv.y)/2*H]};
+/* ---- harpoon & camera modes ---- */
+const CMN=['Chase','Top-down','Over-the-shoulder','First person'];let camMode=0,yaw=0,va=0,HPN=null,hpCd=0;
+const RL=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,1)]),new THREE.LineBasicMaterial({color:0xfff2cc}));RL.frustumCulled=false;R3.add(RL);
+const HT=mk(CO,0xe0e0e0,0,0,0,[3,14,3]);R3.add(HT);RL.visible=HT.visible=false;
+// F: fire the harpoon along your facing direction; it grabs the nearest item in a narrow cone (330 range) and reels it in, or spears an enemy for 2 damage
+function harpoon(){
+ if(hpCd>0||HPN||S!=='play')return;
+ let tg=null,k='',td=330;
+ for(const i of items){const dx=i.x-P.x,dy=i.y-P.y,d=Math.hypot(dx,dy);if(d>40&&d<td&&(dx*P.fx+dy*P.fy)/d>.9){td=d;tg=i;k='item'}}
+ if(!tg)for(const e of en){const dx=e.x-P.x,dy=e.y-P.y,d=Math.hypot(dx,dy);if(d<td&&(dx*P.fx+dy*P.fy)/d>.9){td=d;tg=e;k='en'}}
+ hpCd=1.2;sfx.atk();
+ HPN={x:P.x,y:P.y,o:tg,k,ph:'out',gx:P.x+P.fx*300,gy:P.y+P.fy*300};
+}
+function hpUpd(dt){
+ hpCd-=dt;const h=HPN;if(!h)return;
+ if(h.o&&h.ph==='out'&&!(h.k==='item'?items.includes(h.o):en.includes(h.o)))h.o=null;
+ if(h.ph==='out'){
+  if(h.o){h.gx=h.o.x;h.gy=h.o.y}
+  const dx=h.gx-h.x,dy=h.gy-h.y,d=Math.hypot(dx,dy),st=900*dt;
+  if(d<=st+6){h.x=h.gx;h.y=h.gy;
+   if(h.o&&h.k==='en'){const e=h.o;e.hp-=2;e.kx=(e.x-P.x)*2;e.ky=(e.y-P.y)*2;splash(e.x,e.y,'#fff',8);if(e.hp<=0)kill(e);h.o=null}
+   h.ph='in'}
+  else{h.x+=dx/d*st;h.y+=dy/d*st}
+ }else{
+  const dx=P.x-h.x,dy=P.y-h.y,d=Math.hypot(dx,dy),st=(h.o?650:1000)*dt;
+  if(d<=st+24){if(h.o&&items.includes(h.o)){h.o.x=P.x;h.o.y=P.y;pickup()}HPN=null;return}
+  h.x+=dx/d*st;h.y+=dy/d*st;if(h.o){h.o.x=h.x;h.o.y=h.y;h.o.vx=0;h.o.vy=0}
+ }
+}
+// first-person mouse look (click the view to capture the mouse, Esc to release)
+document.addEventListener('mousemove',e=>{if(document.pointerLockElement&&camMode===3&&S==='play'&&!paused)yaw+=e.movementX*.003});
+$('#wrap').addEventListener('click',()=>{if(camMode===3&&S==='play'&&!document.pointerLockElement&&R.domElement.requestPointerLock)R.domElement.requestPointerLock()});
+function render3D(s){
+ const ry=4+wv(0,0,s)*.6,ox=Math.round(cam.x/37.5)*37.5,oz=Math.round(cam.y/37.5)*37.5;
+ ocean.position.set(ox,0,oz);const pa=OG.attributes.position;for(let i=0;i<pa.count;i++)pa.setY(i,wv(pa.getX(i)+ox,pa.getZ(i)+oz,s));pa.needsUpdate=true;
+ sync('tiles',[...raft.values()],mkTile,(tl,m)=>{m.position.set(tl.x*TS,ry,tl.y*TS);
+  if(tl.sk!==tl.s){if(tl.sm)m.remove(tl.sm);tl.sk=tl.s;tl.sm=tl.s?mkStruct(tl.s):null;if(tl.sm){tl.sm.position.y=3;m.add(tl.sm)}}
+  if(tl.sm&&tl.sm.red)tl.sm.red.scale.setScalar(4+Math.sin(at*5)*2)});
+ sync('items',items,mkItem,(i,m)=>{m.position.set(i.x,wv(i.x,i.y,s)+1+Math.sin(at*2+i.ph),i.y);m.rotation.y=i.rot});
+ sync('en',en,mkEn,(e,m)=>{m.position.set(e.x,wv(e.x,e.y,s)+(e.k==='jelly'?Math.sin(at*3)*3:0),e.y);m.rotation.y=-e.a;
+  if(e.k==='shark')m.b.position.y=e.st==='dash'?4:-14;m.ring.visible=e.st==='warn';m.ring.scale.setScalar(36+Math.sin(at*20)*5)});
+ const onR=!!tileAt(P.x,P.y);
+ PL.position.set(P.x,onR?ry+3:wv(P.x,P.y,s)-2,P.y);PL.rotation.y=-Math.atan2(P.fy,P.fx);PL.visible=camMode!==3&&!(P.iv>0&&Math.floor(at*20)%2);
+ SW.visible=P.sw>0&&camMode!==3;SW.position.set(P.x,PL.position.y+6,P.y);RP.visible=!onR;RP.position.set(P.x,PL.position.y+1,P.y);RP.scale.setScalar(16+Math.sin(at*6)*2);
+ GH.visible=S==='play'&&sel===0;if(GH.visible){const h=Math.abs(P.fx)>Math.abs(P.fy);GH.position.set((Math.round(P.x/TS)+(h?Math.sign(P.fx):0))*TS,ry,(Math.round(P.y/TS)+(h?0:Math.sign(P.fy)))*TS)}
+ HL.visible=false;if(S==='play'){let b=null,bd=55;for(const i of items){const d=Math.hypot(i.x-P.x,i.y-P.y);if(d<bd){bd=d;b=i}}if(b){HL.visible=true;HL.position.set(b.x,wv(b.x,b.y,s)+3,b.y)}}
+ TW.visible=!!(dis&&dis.k==='tsu');if(TW.visible){const px=-dis.dy,pz=dis.dx,pc=cam.x*px+cam.y*pz;TW.position.set(dis.dx*dis.f+px*pc,40,dis.dy*dis.f+pz*pc);TW.rotation.y=-Math.atan2(dis.dy,dis.dx)}
+ RL.visible=HT.visible=!!HPN;
+ if(HPN){const y0=PL.position.y+12,ps=RL.geometry.attributes.position,hx=HPN.x-P.x,hz=HPN.y-P.y;ps.setXYZ(0,P.x,y0,P.y);ps.setXYZ(1,HPN.x,y0,HPN.y);ps.needsUpdate=true;HT.position.set(HPN.x,y0,HPN.y);if(hx*hx+hz*hz>4){pv.set(hx,0,hz).normalize();HT.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),pv)}}
+ const n=Math.min(pt.length,200);for(let i=0;i<n;i++){const p=pt[i];PA[i*3]=p.x;PA[i*3+1]=6+(.6-p.l)*40;PA[i*3+2]=p.y}PG.setDrawRange(0,n);PG.attributes.position.needsUpdate=true;
+ CC.copy(C0).lerp(C1,s*.8).lerp(C2,danger*.3);R3.background.copy(CC);R3.fog.color.copy(CC);ocean.material.color.copy(O0).lerp(O1,s*.6);
+ sun.intensity=.9-s*.5;hemi.intensity=.8-s*.4+Math.max(0,flash);
+ const sh=P.shake>0?8:0,rn=()=>(Math.random()-.5)*sh;
+ let df=Math.atan2(P.fy,P.fx)-va;df=Math.atan2(Math.sin(df),Math.cos(df));va+=df*.08;
+ if(camMode===0){CAM.position.set(cam.x+rn(),540,cam.y+430+rn());CAM.lookAt(cam.x,0,cam.y)}
+ else if(camMode===1){CAM.position.set(cam.x+rn(),900,cam.y+60+rn());CAM.lookAt(cam.x,0,cam.y)}
+ else if(camMode===2){const cx=Math.cos(va),cz=Math.sin(va);CAM.position.set(P.x-cx*110+rn(),PL.position.y+75,P.y-cz*110+rn());CAM.lookAt(P.x+cx*130,PL.position.y+10,P.y+cz*130)}
+ else{const ey=PL.position.y+17;CAM.position.set(P.x+rn()*.2,ey,P.y+rn()*.2);CAM.lookAt(P.x+Math.cos(yaw)*100,ey-2,P.y+Math.sin(yaw)*100)}
+ R.render(R3,CAM);
+}
+function draw(){
+ g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
+ const storm=dis&&dis.k==='storm'?Math.sin(Math.PI*dis.t/dis.dur):0;render3D(storm);
+ for(const e of en){const p=scr(e.x,E[e.k].big?50:30,e.y);
+  if(e.hp<e.mh){g.fillStyle='rgba(0,0,0,.6)';g.fillRect(p[0]-14,p[1],28,4);g.fillStyle='#ef5350';g.fillRect(p[0]-14,p[1],28*e.hp/e.mh,4)}
+  if(e.st==='warn'){g.fillStyle='#ff3030';g.font='bold 28px system-ui';g.textAlign='center';g.fillText('!',p[0],p[1]-8)}}
+ if(storm){g.strokeStyle='rgba(200,220,255,.5)';g.lineWidth=1;g.beginPath();for(let i=0;i<150*storm;i++){const x=Math.random()*W,y=Math.random()*H;g.moveTo(x,y);g.lineTo(x-6,y+14)}g.stroke()}
+ if(flash>0){g.fillStyle='rgba(255,255,255,'+flash+')';g.fillRect(0,0,W,H);flash-=.04}
+ if(dis&&dis.k==='tsu'&&dis.t<dis.warn){const a=.15+.15*Math.sin(at*10);g.strokeStyle='rgba(255,40,40,'+(a+.2)+')';g.lineWidth=30;g.strokeRect(0,0,W,H);g.fillStyle='#ff5252';g.font='bold 30px system-ui';g.textAlign='center';g.fillText('TSUNAMI INCOMING',W/2,H/2-80);g.font='16px system-ui';g.fillText('Brace yourself, crates reduce the damage',W/2,H/2-54)}
+ if(S==='play'||S==='over'||S==='win')drawHUD();
+ if(S!=='play'&&document.pointerLockElement)document.exitPointerLock();
+ if(S==='play'){g.textAlign='left';g.font='bold 13px system-ui';g.fillStyle=hpCd>0||HPN?'#ffb74d':'#9ccc65';g.fillText('Harpoon [F]: '+(hpCd>0||HPN?'reloading':'ready'),10,H-12);
+  if(camMode===3){g.strokeStyle='rgba(255,255,255,.85)';g.lineWidth=2;g.beginPath();g.moveTo(W/2-10,H/2);g.lineTo(W/2+10,H/2);g.moveTo(W/2,H/2-10);g.lineTo(W/2,H/2+10);g.stroke()}}
+ if(paused){g.fillStyle='rgba(0,0,0,.5)';g.fillRect(0,0,W,H);g.fillStyle='#fff';g.font='bold 36px system-ui';g.textAlign='center';g.fillText('PAUSED',W/2,H/2);g.font='16px system-ui';g.fillText('Press P to continue',W/2,H/2+30)}
+}
+
+/* ============ UI & FLOW ============ */
+const ui=$('#ui');
+function show(h){ui.innerHTML=h?'<div class="card">'+h+'</div>':'';ui.style.display=h?'flex':'none'}
+const lb=()=>board.length?'<h3>Leaderboard</h3><ol>'+board.map(b=>`<li><b>${b.s}</b> · ${b.l}</li>`).join('')+'</ol>':'';
+function menu(){S='menu';show(`<h1>DRIFTWOOD 3D</h1><p>The flood took everything. You have a raft, a few planks and a long horizon. Something is calling from beneath the waves…</p><button data-a="m:endless">OCEAN WITHOUT THE END</button><button data-a="m:mission">A MISSION</button><p class="hint">WASD / arrows: move · SPACE: fight · E: pick up / fish · Q: eat or medkit<br>R: build (keys 1–5 choose) · F: harpoon (long-range grab) · C: switch camera<br>First person: A/D turn (or mouse after a click), W/S move · P: pause · M: mute</p>`+lb())}
+function start(){initAudio();reset();S='play';show('')}
+function end(r){
+ S=r;if(r==='win')score+=500;const sc=Math.floor(score);
+ board.push({s:sc,l:(mode==='mission'?'Mission':'Endless')+' · '+D.n+' · '+fmt(t)});board.sort((a,b)=>b.s-a.s);board=board.slice(0,10);best=board[0].s;
+ show(`<h1>${r==='win'?'RESCUED!':'GAME OVER'}</h1><p>${r==='win'?'Your signal cuts through the static. A voice answers: “We see your light, Driftwood.”':'The sea claimed another survivor.'}</p><p>Score <b>${sc}</b> · Best <b>${best}</b> · Time ${fmt(t)}</p><button data-a="again">Try again</button><button data-a="menu">Main menu</button>`+lb());
+}
+document.addEventListener('click',e=>{
+ const a=e.target.dataset&&e.target.dataset.a;if(!a)return;initAudio();
+ if(a.startsWith('m:')){mode=a.slice(2);show('<h2>Choose difficulty</h2>'+DIFF.map(d=>`<button data-a="d:${d.i}">${d.n}</button>`).join('<br>')+'<br><button data-a="menu">Back</button>')}
+ else if(a.startsWith('d:')){D=DIFF[+a.slice(2)];start()}
+ else if(a==='again')start();else if(a==='menu')menu();else if(a==='mute')toggleMute();
+});
+addEventListener('keydown',e=>{
+ const k=e.key.toLowerCase();
+ if(k==='m'){toggleMute();return}
+ if(S!=='play')return;
+ if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k))e.preventDefault();
+ keys[k]=true;if(e.repeat)return;
+ if(k==='p'){paused=!paused;return}
+ if(paused)return;
+ if(k==='e')pickup();else if(k==='f')harpoon();else if(k==='c'){camMode=(camMode+1)%4;if(camMode===3)yaw=Math.atan2(P.fy,P.fx);else if(document.pointerLockElement)document.exitPointerLock();msg('Camera: '+CMN[camMode],2)}else if(k==='q')use();else if(k==='r')build();else if(k>='1'&&k<='5')sel=Math.min(+k-1,mode==='mission'?4:3);
+});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false});
+addEventListener('blur',()=>{keys={};if(S==='play')paused=true});
+
+/* ============ MAIN LOOP ============ */
+let last=0;
+function loop(ts){
+ const dt=Math.min(.05,(ts-last)/1000||0);last=ts;
+ if(S==='play'){if(!paused)upd(dt)}else{at+=dt;cam.x+=15*dt}
+ draw();requestAnimationFrame(loop);
+}
+reset();menu();requestAnimationFrame(loop);
+</script></body></html>
